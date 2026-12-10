@@ -54,4 +54,20 @@ describe("runtime builtins (#4999)", () => {
       });
     }
   });
+
+  it("filters renderChunk by the traced placeholder prefix", () => {
+    const plugin = externals({
+      rootDir: process.cwd(),
+      conditions: ["default"],
+      exclude: [],
+      include: [],
+      trace: false,
+    });
+    const renderChunk = plugin.renderChunk as {
+      filter?: { code?: string };
+      handler?: (...args: any[]) => unknown;
+    };
+    expect(renderChunk.filter).toEqual({ code: "nitro:traced/" });
+    expect(typeof renderChunk.handler).toBe("function");
+  });
 });

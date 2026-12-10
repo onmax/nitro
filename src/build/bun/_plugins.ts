@@ -87,6 +87,18 @@ export class PluginContainer {
     await Promise.all(this.#hooks.buildEnd.map((hook) => this.#call(hook, [error])));
   }
 
+  /** Calls the `banner` hooks in order and joins non-empty results with newlines. */
+  async banner(chunk: unknown): Promise<string> {
+    const parts: string[] = [];
+    for (const hook of this.#hooks.banner) {
+      const result = await this.#call(hook, [chunk]);
+      if (result) {
+        parts.push(result);
+      }
+    }
+    return parts.join("\n");
+  }
+
   /** Calls the `renderChunk` hooks in order, each with the code returned by the previous one. */
   async renderChunk(code: string, args: unknown[]): Promise<string> {
     for (const hook of this.#hooks.renderChunk) {

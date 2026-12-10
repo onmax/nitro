@@ -1,16 +1,11 @@
 import type { Nitro } from "nitro/types";
 import type { Plugin } from "rollup";
 
-export function serverMain(nitro: Nitro): Plugin {
+export function serverMain(_nitro: Nitro): Plugin {
   return {
     name: "nitro:server-main",
-    renderChunk(code, chunk) {
-      if (chunk.isEntry) {
-        return {
-          code: `globalThis.__nitro_main__ = import.meta.url; ${code}`,
-          map: null,
-        };
-      }
+    banner(chunk) {
+      return chunk.isEntry ? "globalThis.__nitro_main__ = import.meta.url;" : "";
     },
   };
 }

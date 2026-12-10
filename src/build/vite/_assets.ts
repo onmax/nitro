@@ -137,12 +137,15 @@ function assetsImportPlugin(state: AssetsImportState): VitePlugin {
         }
       }
     },
-    renderChunk(code, chunk) {
-      if (code.includes(ASSETS_MANIFEST_ID)) {
-        let path = relative(dirname(chunk.fileName), ASSETS_MANIFEST_FILE);
-        path = path.startsWith(".") ? path : `./${path}`;
-        return { code: code.replaceAll(ASSETS_MANIFEST_ID, () => path) };
-      }
+    renderChunk: {
+      filter: { code: ASSETS_MANIFEST_ID },
+      handler(code, chunk) {
+        if (code.includes(ASSETS_MANIFEST_ID)) {
+          let path = relative(dirname(chunk.fileName), ASSETS_MANIFEST_FILE);
+          path = path.startsWith(".") ? path : `./${path}`;
+          return { code: code.replaceAll(ASSETS_MANIFEST_ID, () => path) };
+        }
+      },
     },
     writeBundle(_options, bundle) {
       state.bundles[this.environment.name] = bundle;

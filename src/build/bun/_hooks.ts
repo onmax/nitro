@@ -9,6 +9,7 @@ export const HOOK_NAMES = [
   "load",
   "transform",
   "buildEnd",
+  "banner",
   "renderChunk",
   "resolveFileUrl",
   "generateBundle",
@@ -47,7 +48,8 @@ export function getHooks(plugins: Plugin[], name: HookName): Hook[] {
   return plugins
     .flatMap((plugin) => {
       const hook = plugin[name] as any;
-      const handler = typeof hook === "function" ? hook : hook?.handler;
+      const raw = typeof hook === "object" && hook !== null ? hook.handler : hook;
+      const handler = typeof raw === "string" ? () => raw : raw;
       if (typeof handler !== "function") {
         return [];
       }

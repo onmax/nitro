@@ -61,10 +61,14 @@ export async function writeOutput(
   for (const chunk of chunks) {
     // Bun only reads the pragma of bundled files (e.g. `// @bun`) on the first line
     const pragma = PRAGMA_RE.exec(chunk.code)?.[0] || "";
+    const banner = await container.banner(chunk);
     chunk.code = await renderFileUrls(container, chunk.code.slice(pragma.length), {
       chunkId: chunk.fileName,
       format: opts.format,
     });
+    if (banner) {
+      chunk.code = `${banner}\n${chunk.code}`;
+    }
     chunk.code = await container.renderChunk(chunk.code, [chunk, renderOptions, meta]);
     chunk.code = pragma + chunk.code;
   }
