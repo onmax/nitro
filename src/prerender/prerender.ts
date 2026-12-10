@@ -349,21 +349,23 @@ export async function prerender(nitro: Nitro) {
       const crawlLinks =
         (nitro.options.prerender.crawlLinks ?? false) &&
         (isImplicitHTML || routePath.endsWith(".html"));
-      const extractedLinks = await extractLinks(
-        crawlLinks ? dataBuff!.toString("utf8") : "",
-        routePath,
-        res,
-        crawlLinks,
-        nitro.options.baseURL
-      );
-      for (const _link of extractedLinks) {
-        // Crawled links include `baseURL`, while routes (and `ignore` patterns) are relative to it
-        const link = withoutBase(_link, nitro.options.baseURL);
-        if (canPrerender(link) && !routes.has(link)) {
-          if (link !== _link) {
-            crawledLinkPaths.set(link, _link);
+      if (crawlLinks || res.headers.get("x-nitro-prerender")) {
+        const extractedLinks = extractLinks(
+          crawlLinks ? dataBuff!.toString("utf8") : "",
+          routePath,
+          res,
+          crawlLinks,
+          nitro.options.baseURL
+        );
+        for (const _link of extractedLinks) {
+          // Crawled links include `baseURL`, while routes (and `ignore` patterns) are relative to it
+          const link = withoutBase(_link, nitro.options.baseURL);
+          if (canPrerender(link) && !routes.has(link)) {
+            if (link !== _link) {
+              crawledLinkPaths.set(link, _link);
+            }
+            routes.add(link);
           }
-          routes.add(link);
         }
       }
     }
