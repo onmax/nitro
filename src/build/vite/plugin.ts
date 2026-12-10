@@ -631,7 +631,7 @@ async function setupNitroContext(
 
   // Create dev app
   if (ctx.nitro.options.dev && !ctx._isVitest && !ctx.devApp) {
-    ctx.devApp = new NitroDevApp(ctx.nitro);
+    ctx.devApp = new NitroDevApp(ctx.nitro, () => new Response(null, { status: 404 }));
   }
 
   // Cleanup resources after close {

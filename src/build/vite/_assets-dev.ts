@@ -65,8 +65,10 @@ export function nitroAssetsDevPatches(): VitePlugin[] {
     {
       name: "nitro:assets-import:css-link-self-accept",
       apply: "serve",
+      applyToEnvironment: (env) => env.name === "client",
       transform: {
         order: "post",
+        filter: { id: DIRECT_REQUEST_RE },
         handler(_code, id) {
           const env = this.environment;
           if (

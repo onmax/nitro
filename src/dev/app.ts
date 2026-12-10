@@ -141,7 +141,12 @@ export class NitroDevApp {
 
     // Main handler
     if (catchAllHandler) {
-      app.all("/**", catchAllHandler);
+      const handler = toEventHandler(catchAllHandler);
+      if (handler) {
+        const catchAllRoute = { data: { route: "/**", handler } };
+        const findAppRoute = app["~findRoute"].bind(app);
+        app["~findRoute"] = (event) => findAppRoute(event) ?? catchAllRoute;
+      }
     }
 
     return app;

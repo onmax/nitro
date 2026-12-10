@@ -1,7 +1,8 @@
 import type { Nitro } from "nitro/types";
 import { joinURL } from "ufo";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { NitroDevApp } from "../../src/dev/app.ts";
+import defaultDevErrorHandler from "../../src/runtime/internal/error/dev.ts";
 
 describe.each(["/", "/app/"])("NitroDevApp.hasRoute (baseURL: %s)", (baseURL) => {
   const url = (path: string) => joinURL(baseURL, path);
@@ -55,5 +56,79 @@ describe.each(["/", "/app/"])("NitroDevApp.hasRoute (baseURL: %s)", (baseURL) =>
     expect(app.hasRoute("GET", url("/pub"))).toBe(false);
     expect(app.hasRoute("GET", url("/pub/"))).toBe(false);
     expect(app.hasRoute("GET", url("/ft/x.txt"))).toBe(false);
+  });
+});
+
+describe("NitroDevApp catch-all handler", () => {
+  it("returns an empty 404 without invoking devErrorHandler for unmatched routes", async () => {
+    const devErrorHandler = vi.fn(defaultDevErrorHandler);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const app = new NitroDevApp(
+        {
+          logger: console,
+          options: {
+            baseURL: "/",
+            devErrorHandler,
+            devHandlers: [
+              {
+                route: "/_dev/ok",
+                method: "GET",
+                handler: () => "ok",
+              },
+              {
+                route: "/_dev/fail",
+                handler: () => {
+                  throw new Error("boom");
+                },
+              },
+            ],
+            publicAssets: [{ dir: "/tmp/nonexistent-pub", baseURL: "/pub", fallthrough: false }],
+            devProxy: {},
+          },
+        } as unknown as Nitro,
+        () => new Response(null, { status: 404 })
+      );
+
+      const miss = await app.fetch(new Request("http://localhost/unmatched"));
+      expect(miss.status).toBe(404);
+      expect(miss.body).toBeNull();
+      expect(await miss.text()).toBe("");
+      expect(devErrorHandler).not.toHaveBeenCalled();
+
+      const headRes = await app.fetch(new Request("http://localhost/_dev/ok", { method: "HEAD" }));
+      expect(headRes.status).toBe(200);
+      expect(devErrorHandler).not.toHaveBeenCalled();
+
+      const assetMiss = await app.fetch(new Request("http://localhost/pub/missing.js"));
+      expect(assetMiss.status).toBe(404);
+      expect(devErrorHandler).toHaveBeenCalledTimes(1);
+
+      const errRes = await app.fetch(new Request("http://localhost/_dev/fail"));
+      expect(errRes.status).toBe(500);
+      expect(devErrorHandler).toHaveBeenCalledTimes(2);
+      expect(await errRes.text()).toContain("boom");
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("gives explicit user catch-all devHandlers precedence over catchAllHandler", async () => {
+    const app = new NitroDevApp(
+      {
+        logger: console,
+        options: {
+          baseURL: "/",
+          devHandlers: [{ route: "/**", handler: () => "from-dev-handler" }],
+          publicAssets: [],
+          devProxy: {},
+        },
+      } as unknown as Nitro,
+      () => new Response(null, { status: 404 })
+    );
+
+    const res = await app.fetch(new Request("http://localhost/anything"));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("from-dev-handler");
   });
 });
