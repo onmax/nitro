@@ -1,5 +1,5 @@
 import type { Nitro } from "nitro/types";
-import type { Plugin } from "rollup";
+import type { Plugin, PluginContext } from "rollup";
 import { existsSync, statSync } from "node:fs";
 import { createPathsMatcher } from "get-tsconfig";
 import { join } from "pathe";
@@ -19,26 +19,42 @@ export function tsconfigPaths(nitro: Nitro, aliases: Record<string, string>): Pl
   }
   const { keys, candidates } = paths;
   // Skipped ids and `alias` keys are excluded by the filter (native with rolldown)
-  const excludes = [
-    SKIP_ID,
-    ...Object.keys(aliases).map((key) => `${escapeRE(key.replace(/\/$/, ""))}(?:/|$)`),
-  ];
-  const idRE = new RegExp(`^(?!${excludes.join("|")})(?:${keys.map(patternRegExp).join("|")})$`);
+  const include = pathsRegExp(keys);
+  const exclude = new RegExp(
+    `^(?:${[
+      SKIP_ID,
+      ...Object.keys(aliases).map((key) => `${escapeRE(key.replace(/\/$/, ""))}(?:/|$)`),
+    ].join("|")})`
+  );
+  const cache = new Map<string, ReturnType<PluginContext["resolve"]> | undefined>();
   return {
     name: "nitro:tsconfig-paths",
+    buildStart() {
+      cache.clear();
+    },
+    watchChange() {
+      cache.clear();
+    },
     resolveId: {
       // Before the builtin resolvers (Vite), like the `paths` of TypeScript
       order: "pre",
-      filter: { id: idRE },
+      filter: { id: { include, exclude } },
       handler(id, importer, options) {
-        // `idRE` again for rollup versions without hook filters
+        // Filter again for rollup versions without hook filters
         if (
           !importer ||
-          !idRE.test(id) ||
+          exclude.test(id) ||
+          !include.test(id) ||
           NODE_MODULES_RE.test(importer) ||
           isViteAlias(this, id)
         ) {
           return;
+        }
+        const cacheKey = hasAttributes(options?.attributes)
+          ? undefined
+          : `${id}\0${(options as { kind?: string } | undefined)?.kind || ""}`;
+        if (cacheKey !== undefined && cache.has(cacheKey)) {
+          return cache.get(cacheKey);
         }
         const targets = candidates(id);
         const next = (index: number): ReturnType<typeof this.resolve> | undefined =>
@@ -48,7 +64,11 @@ export function tsconfigPaths(nitro: Nitro, aliases: Record<string, string>): Pl
                 (resolved) => resolved ?? next(index + 1)
               ) as ReturnType<typeof this.resolve>)
             : undefined;
-        return next(0);
+        const result = next(0);
+        if (cacheKey !== undefined) {
+          cache.set(cacheKey, result);
+        }
+        return result;
       },
     },
   };
@@ -158,4 +178,14 @@ function patternRegExp(pattern: string): string {
 
 function escapeRE(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasAttributes(attributes?: Record<string, string>): boolean {
+  if (!attributes) {
+    return false;
+  }
+  for (const _ in attributes) {
+    return true;
+  }
+  return false;
 }

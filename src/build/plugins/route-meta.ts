@@ -23,10 +23,12 @@ export async function routeMeta(nitro: Nitro) {
     },
     resolveId: {
       order: "pre",
-      // eslint-disable-next-line no-control-regex
-      filter: { id: /^(?!\u0000)(.+)\?meta$/ },
+      filter: {
+        // eslint-disable-next-line no-control-regex
+        id: { include: /\?meta$/, exclude: /^\0/ },
+      },
       handler(id, importer, resolveOpts) {
-        if (id.endsWith("?meta")) {
+        if (!id.startsWith("\0") && id.endsWith("?meta")) {
           return chain(this.resolve(id.replace("?meta", ""), importer, resolveOpts), (resolved) =>
             resolved ? PREFIX + resolved.id : undefined
           );
@@ -42,7 +44,15 @@ export async function routeMeta(nitro: Nitro) {
         if (id.startsWith(PREFIX)) {
           const fullPath = id.slice(PREFIX.length);
           if (isAbsolute(fullPath)) {
-            return readFileSync(fullPath, "utf8");
+            const code = readFileSync(fullPath, "utf8");
+            if (!code.includes("defineRouteMeta")) {
+              return {
+                code: "export default null;",
+                map: null,
+                moduleType: "js",
+              };
+            }
+            return code;
           } else {
             return "export default undefined;";
           }
@@ -53,8 +63,12 @@ export async function routeMeta(nitro: Nitro) {
       order: "pre",
       filter: {
         id: new RegExp(`^${escapeRegExp(PREFIX)}`),
+        code: "defineRouteMeta",
       },
       handler(code, id) {
+        if (!code.includes("defineRouteMeta")) {
+          return;
+        }
         const { parseSync, transformSync } = oxc;
         let meta: NitroEventHandler["meta"] | null = null;
 
