@@ -6,6 +6,10 @@ export default function app(nitro: Nitro) {
     template: () => {
       const hasRoutes = nitro.routing.routes.hasRoutes();
       const hasRouteRules = nitro.routing.routeRules.hasRoutes();
+      const hasCacheRouteRules =
+        hasRouteRules &&
+        (Object.values(nitro.options.routeRules || {}).some(hasCacheRule) ||
+          (nitro.routing.routeRules.routes || []).some((r) => hasCacheRule(r.data)));
       const hasRoutedMiddleware = nitro.routing.routedMiddleware.hasRoutes();
       const hasGlobalMiddleware = nitro.routing.globalMiddleware.length > 0;
       const hasPlugins = nitro.options.plugins.length > 0;
@@ -165,9 +169,7 @@ export default function app(nitro: Nitro) {
       if (hasRoutes || hasRouteRules || hasWebSocketRoutes) {
         code.push(`  h3App["~findRoute"] = (event) => {`);
         if (hasRouteRules) {
-          code.push(
-            `    event.context.routeRules = getRouteRules(event.req.method, event.url.pathname).routeRules;`
-          );
+          code.push(`    resolveEventRouteRules(event);`);
         }
         if (hasWebSocketRoutes) {
           code.push(
@@ -192,8 +194,8 @@ export default function app(nitro: Nitro) {
       const runtimeAppImports = [
         hasRouteRules && "createRouteRulesMiddleware",
         hasRoutedMiddleware && "createRoutedMiddleware",
-        hasRouteRules && "createCacheRuleMiddleware",
-        hasRouteRules && "getRouteRules",
+        hasCacheRouteRules && "createCacheRuleMiddleware",
+        hasRouteRules && "resolveEventRouteRules",
         hasMethodRoutes && "createMethodNotAllowedMatcher",
       ].filter(Boolean);
       if (runtimeAppImports.length) {
@@ -213,7 +215,7 @@ export default function app(nitro: Nitro) {
       if (hasRoutedMiddleware) {
         code.push(`  h3App["~middleware"].push(createRoutedMiddleware(findRoutedMiddleware));`);
       }
-      if (hasRouteRules) {
+      if (hasCacheRouteRules) {
         code.push(`  h3App["~middleware"].push(createCacheRuleMiddleware());`);
       }
       code.push(`  return h3App;`, `}`);
@@ -221,4 +223,10 @@ export default function app(nitro: Nitro) {
       return [...imports, ...code].join("\n");
     },
   };
+}
+
+function hasCacheRule(rule?: { cache?: unknown; swr?: unknown }): boolean {
+  return Boolean(
+    rule && rule.cache !== false && (rule.cache || (rule.swr !== undefined && rule.swr !== false))
+  );
 }

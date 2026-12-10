@@ -1,6 +1,6 @@
 import type { NitroApp, NitroRuntimeHooks, ResolvedRouteRules } from "nitro/types";
 import type { ServerRequest } from "srvx";
-import type { ComposedMiddleware, H3Route, Middleware, WebSocketHooks } from "h3";
+import type { ComposedMiddleware, H3Event, H3Route, Middleware, WebSocketHooks } from "h3";
 import type { MatchedRoute } from "rou3";
 import { composeMiddleware, HTTPError } from "h3";
 import { HookableCore } from "hookable";
@@ -113,6 +113,19 @@ export function getRouteRules(
 }
 
 /**
+ * Resolve route rules for the current request during `~findRoute`, assign
+ * `event.context.routeRules`, and stash the match so `createRouteRulesMiddleware`
+ * reuses it without invoking `matchRouteRules` a second time.
+ */
+export function resolveEventRouteRules(event: H3Event): void {
+  const method = event.req.method;
+  const pathname = event.url.pathname;
+  const match = matchRouteRules(method, pathname);
+  event.context.routeRules = match.routeRules;
+  (event as RouteRulesMatchCarrier)[kRouteRulesMatch] = { method, pathname, match };
+}
+
+/**
  * Middleware that runs the route-rule middleware (`redirect`, `headers`,
  * `cors`, ...) matched for the current request, except `cache` (see
  * `createCacheRuleMiddleware`). The composed chain is cached per memoized
@@ -123,7 +136,14 @@ export function getRouteRules(
  */
 export function createRouteRulesMiddleware(): Middleware {
   const middleware: Middleware = (event, next) => {
-    const { rules, cache } = resolveRouteRuleChains(event.req.method, event.url.pathname);
+    const method = event.req.method;
+    const pathname = event.url.pathname;
+    const stashed = (event as RouteRulesMatchCarrier)[kRouteRulesMatch];
+    const match =
+      stashed && stashed.method === method && stashed.pathname === pathname
+        ? stashed.match
+        : matchRouteRules(method, pathname);
+    const { rules, cache } = resolveRouteRuleChains(match);
     if (cache) {
       (event as CacheRuleCarrier)[kCacheRule] = cache;
     }
@@ -213,32 +233,39 @@ export function createMethodNotAllowedMatcher(
   };
 }
 
-let _matchRouteRules: ReturnType<typeof createMatcherFromFind> | undefined;
-
-function matchRouteRules(
-  method: string,
-  pathname: string
-): {
+type RouteRulesMatch = {
   routeRules: ResolvedRouteRules;
   matchedRules: MatchedRouteRules;
   routeRuleMiddleware: Middleware[];
-} {
+};
+
+let _matchRouteRules: ReturnType<typeof createMatcherFromFind> | undefined;
+
+function matchRouteRules(method: string, pathname: string): RouteRulesMatch {
   return (_matchRouteRules ??= memoizeRouteRulesMatcher(createMatcherFromFind(findRouteRules)))(
     method,
     pathname
   );
 }
 
+const kRouteRulesMatch: unique symbol = /* @__PURE__ */ Symbol("nitro.routeRulesMatch");
+
+type RouteRulesMatchCarrier = {
+  [kRouteRulesMatch]?: { method: string; pathname: string; match: RouteRulesMatch };
+};
+
 const kCacheRule: unique symbol = /* @__PURE__ */ Symbol("nitro.cacheRule");
 
 type CacheRuleCarrier = { [kCacheRule]?: Middleware };
 
+const EMPTY_CHAINS: RouteRuleChains = {};
+
 const _routeRuleChains = /* @__PURE__ */ new WeakMap<Middleware[], RouteRuleChains>();
 
-function resolveRouteRuleChains(method: string, pathname: string): RouteRuleChains {
-  const { matchedRules, routeRuleMiddleware } = matchRouteRules(method, pathname);
+function resolveRouteRuleChains(match: RouteRulesMatch): RouteRuleChains {
+  const { matchedRules, routeRuleMiddleware } = match;
   if (routeRuleMiddleware.length === 0) {
-    return {};
+    return EMPTY_CHAINS;
   }
   let chains = _routeRuleChains.get(routeRuleMiddleware);
   if (!chains) {

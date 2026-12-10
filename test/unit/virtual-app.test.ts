@@ -5,17 +5,29 @@ import app from "../../src/build/virtual/app.ts";
 
 function createNitroStub(opts: {
   routes?: boolean;
-  routeRules?: boolean;
+  routeRules?: boolean | Record<string, Record<string, unknown>>;
   routedMiddleware?: boolean;
   globalMiddleware?: boolean;
   plugins?: boolean;
   methodRoutes?: boolean;
   webSocketRoutes?: boolean;
 }): Nitro {
+  const rulesMap =
+    typeof opts.routeRules === "object"
+      ? opts.routeRules
+      : opts.routeRules
+        ? { "/**": { headers: { "x-test": "1" } } }
+        : {};
+  const ruleRoutes = Object.entries(rulesMap).map(([route, data]) => ({
+    route,
+    method: "",
+    data: { ...data, _route: route },
+  }));
   return {
     options: {
       plugins: opts.plugins ? ["plugin.ts"] : [],
       experimental: {},
+      routeRules: rulesMap,
     },
     routing: {
       routes: {
@@ -30,7 +42,10 @@ function createNitroStub(opts: {
           : [{ route: "/**", method: "" }],
       },
       webSocketRoutes: { hasRoutes: () => !!opts.webSocketRoutes },
-      routeRules: { hasRoutes: () => !!opts.routeRules },
+      routeRules: {
+        hasRoutes: () => ruleRoutes.length > 0,
+        routes: ruleRoutes,
+      },
       routedMiddleware: { hasRoutes: () => !!opts.routedMiddleware },
       globalMiddleware: opts.globalMiddleware ? [{}] : [],
     },
@@ -57,22 +72,40 @@ describe("virtual/app template", () => {
     expect(routed).toBeGreaterThan(global);
   });
 
-  it("registers the `cache` rule after global and routed middleware", () => {
-    const template = app(
-      createNitroStub({ routeRules: true, routedMiddleware: true, globalMiddleware: true })
+  it("registers the `cache` rule after global and routed middleware only when a cache rule exists", () => {
+    const withCache = app(
+      createNitroStub({
+        routeRules: { "/cached/**": { cache: { maxAge: 60 } } },
+        routedMiddleware: true,
+        globalMiddleware: true,
+      })
     ).template();
-    const routed = template.indexOf("push(createRoutedMiddleware(findRoutedMiddleware))");
-    const cache = template.indexOf("push(createCacheRuleMiddleware())");
-    expect(routed).toBeGreaterThan(template.indexOf("push(...globalMiddleware)"));
+    const routed = withCache.indexOf("push(createRoutedMiddleware(findRoutedMiddleware))");
+    const cache = withCache.indexOf("push(createCacheRuleMiddleware())");
+    expect(routed).toBeGreaterThan(withCache.indexOf("push(...globalMiddleware)"));
     expect(cache).toBeGreaterThan(routed);
+
+    const withSwr = app(createNitroStub({ routeRules: { "/swr/**": { swr: 0 } } })).template();
+    expect(withSwr).toContain("push(createCacheRuleMiddleware())");
+
+    const routingOnlyCache = createNitroStub({ routeRules: { "/cached/**": { cache: true } } });
+    routingOnlyCache.options.routeRules = {};
+    expect(app(routingOnlyCache).template()).toContain("push(createCacheRuleMiddleware())");
+
+    const withoutCache = app(
+      createNitroStub({
+        routeRules: { "/api/**": { headers: { "x-test": "1" }, cache: false, swr: false } },
+        routedMiddleware: true,
+        globalMiddleware: true,
+      })
+    ).template();
+    expect(withoutCache).not.toContain("createCacheRuleMiddleware");
   });
 
   it("resolves `event.context.routeRules` in `~findRoute`, before any middleware", () => {
     const template = app(createNitroStub({ routeRules: true })).template();
     const findRoute = template.indexOf('h3App["~findRoute"] = (event) => {');
-    const routeRules = template.indexOf(
-      "event.context.routeRules = getRouteRules(event.req.method, event.url.pathname).routeRules;"
-    );
+    const routeRules = template.indexOf("resolveEventRouteRules(event);");
     const returnRoute = template.indexOf("return findRoute(event.req.method, event.url.pathname);");
     expect(findRoute).toBeGreaterThan(-1);
     expect(routeRules).toBeGreaterThan(findRoute);
@@ -82,20 +115,32 @@ describe("virtual/app template", () => {
   it("still overrides `~findRoute` for route rules when there are no routes", () => {
     const template = app(createNitroStub({ routes: false, routeRules: true })).template();
     expect(template).toContain('h3App["~findRoute"] = (event) => {');
-    expect(template).toContain("event.context.routeRules = getRouteRules(");
+    expect(template).toContain("resolveEventRouteRules(event);");
     expect(template).toContain("return undefined;");
     expect(template).not.toContain("findRoute(event.req.method");
   });
 
   it("only imports the runtime helpers it needs", () => {
     expect(app(createNitroStub({ routeRules: true })).template()).toContain(
-      'import { createRouteRulesMiddleware, createCacheRuleMiddleware, getRouteRules } from "#nitro/runtime/app";'
+      'import { createRouteRulesMiddleware, resolveEventRouteRules } from "#nitro/runtime/app";'
+    );
+    expect(
+      app(createNitroStub({ routeRules: { "/c/**": { cache: { maxAge: 10 } } } })).template()
+    ).toContain(
+      'import { createRouteRulesMiddleware, createCacheRuleMiddleware, resolveEventRouteRules } from "#nitro/runtime/app";'
     );
     expect(app(createNitroStub({ routedMiddleware: true })).template()).toContain(
       'import { createRoutedMiddleware } from "#nitro/runtime/app";'
     );
-    expect(app(createNitroStub({ routeRules: true, routedMiddleware: true })).template()).toContain(
-      'import { createRouteRulesMiddleware, createRoutedMiddleware, createCacheRuleMiddleware, getRouteRules } from "#nitro/runtime/app";'
+    expect(
+      app(
+        createNitroStub({
+          routeRules: { "/c/**": { cache: { maxAge: 10 } } },
+          routedMiddleware: true,
+        })
+      ).template()
+    ).toContain(
+      'import { createRouteRulesMiddleware, createRoutedMiddleware, createCacheRuleMiddleware, resolveEventRouteRules } from "#nitro/runtime/app";'
     );
   });
 
@@ -111,7 +156,7 @@ describe("virtual/app template", () => {
   it("does not import the runtime helpers when nothing is path-dependent", () => {
     const template = app(createNitroStub({ globalMiddleware: true })).template();
     expect(template).not.toContain("#nitro/runtime/app");
-    expect(template).not.toContain('~findRoute"] = (event) => {\n    event.context.routeRules');
+    expect(template).not.toContain("resolveEventRouteRules");
     expect(template).toContain("push(...globalMiddleware)");
   });
 

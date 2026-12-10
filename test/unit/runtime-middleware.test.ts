@@ -1,16 +1,31 @@
 import { describe, expect, it, vi } from "vitest";
 import { HTTPError, composeMiddleware, mockEvent } from "h3";
 import type { Middleware } from "h3";
+import { headers as headersRule } from "h3/rules";
 import { addRoute, createRouter } from "rou3";
 import { compileRouter } from "rou3/compiler";
 
-const { findRouteRules } = vi.hoisted(() => ({
-  findRouteRules: vi.fn(() => []),
+const { findRouteRules, onMatchRouteRules } = vi.hoisted(() => ({
+  findRouteRules: vi.fn((_method: string, _pathname: string): unknown[] => []),
+  onMatchRouteRules: vi.fn(),
 }));
 
 vi.mock("h3", async (importOriginal) => {
   const h3 = await importOriginal<typeof import("h3")>();
   return { ...h3, composeMiddleware: vi.fn(h3.composeMiddleware) };
+});
+vi.mock("h3/rules", async (importOriginal) => {
+  const rules = await importOriginal<typeof import("h3/rules")>();
+  return {
+    ...rules,
+    memoizeRouteRulesMatcher: (matcher: Parameters<typeof rules.memoizeRouteRulesMatcher>[0]) => {
+      const memoized = rules.memoizeRouteRulesMatcher(matcher);
+      return (method: string, pathname: string) => {
+        onMatchRouteRules(method, pathname);
+        return memoized(method, pathname);
+      };
+    },
+  };
 });
 vi.mock("#nitro/virtual/routing", () => ({ findRouteRules }));
 vi.mock("#nitro/virtual/app", () => ({
@@ -18,8 +33,12 @@ vi.mock("#nitro/virtual/app", () => ({
   initNitroPlugins: () => {},
 }));
 
-const { createMethodNotAllowedMatcher, createRouteRulesMiddleware, createRoutedMiddleware } =
-  await import("../../src/runtime/internal/app.ts");
+const {
+  createMethodNotAllowedMatcher,
+  createRouteRulesMiddleware,
+  createRoutedMiddleware,
+  resolveEventRouteRules,
+} = await import("../../src/runtime/internal/app.ts");
 
 describe("runtime middleware wrappers", () => {
   it("are opted out of h3 tracing", () => {
@@ -32,6 +51,73 @@ describe("runtime middleware wrappers", () => {
     const next = vi.fn(() => "handler");
     expect(await middleware(mockEvent("/nothing"), next)).toBe("handler");
     expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("route rules: reuses the stashed match from resolveEventRouteRules once per request", async () => {
+    findRouteRules.mockImplementation((_method: string, pathname: string) =>
+      pathname === "/matched"
+        ? [
+            {
+              data: [
+                {
+                  name: "headers",
+                  route: "/matched",
+                  options: { "x-rule": "matched" },
+                  handler: headersRule,
+                },
+              ],
+            },
+          ]
+        : pathname === "/rewritten"
+          ? [
+              {
+                data: [
+                  {
+                    name: "headers",
+                    route: "/rewritten",
+                    options: { "x-rule": "rewritten" },
+                    handler: headersRule,
+                  },
+                ],
+              },
+            ]
+          : []
+    );
+
+    const middleware = createRouteRulesMiddleware();
+    try {
+      onMatchRouteRules.mockClear();
+      const missEvent = mockEvent("/no-rule");
+      resolveEventRouteRules(missEvent);
+      expect(missEvent.context.routeRules).toEqual({});
+      expect(await middleware(missEvent, () => "ok")).toBe("ok");
+      expect(onMatchRouteRules).toHaveBeenCalledTimes(1);
+
+      onMatchRouteRules.mockClear();
+      const hitEvent = mockEvent("/matched");
+      resolveEventRouteRules(hitEvent);
+      expect(hitEvent.context.routeRules).toEqual({ headers: { "x-rule": "matched" } });
+      expect(await middleware(hitEvent, () => "ok")).toBe("ok");
+      expect(hitEvent.res.headers.get("x-rule")).toBe("matched");
+      expect(onMatchRouteRules).toHaveBeenCalledTimes(1);
+
+      onMatchRouteRules.mockClear();
+      const rewrittenEvent = mockEvent("/no-rule");
+      resolveEventRouteRules(rewrittenEvent);
+      rewrittenEvent.url.pathname = "/rewritten";
+      expect(await middleware(rewrittenEvent, () => "ok")).toBe("ok");
+      expect(rewrittenEvent.res.headers.get("x-rule")).toBe("rewritten");
+      expect(onMatchRouteRules).toHaveBeenCalledTimes(2);
+
+      onMatchRouteRules.mockClear();
+      const methodChangedEvent = mockEvent("/no-rule", { method: "GET" });
+      resolveEventRouteRules(methodChangedEvent);
+      Object.defineProperty(methodChangedEvent.req, "method", { value: "POST" });
+      expect(await middleware(methodChangedEvent, () => "ok")).toBe("ok");
+      expect(onMatchRouteRules).toHaveBeenCalledTimes(2);
+    } finally {
+      findRouteRules.mockImplementation(() => []);
+    }
   });
 
   it("routed: composes the matched chain once per handler set and runs it in order", async () => {
