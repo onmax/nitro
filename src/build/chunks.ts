@@ -1,4 +1,4 @@
-import type { Nitro } from "nitro/types";
+import type { Nitro, NitroEventHandler } from "nitro/types";
 import type { GetManualChunk } from "rollup";
 import { isAbsolute, normalize } from "pathe";
 
@@ -126,9 +126,7 @@ export function getChunkName(chunk: { name: string; moduleIds: string[] }, nitro
   // Try to match user defined routes or tasks
   const mainId = ids.at(-1);
   if (mainId) {
-    const routeHandler = nitro.routing.routes.routes
-      .flatMap((h) => h.data)
-      .find((h) => h.handler === mainId);
+    const routeHandler = getRouteHandlers(nitro).get(mainId);
     if (routeHandler?.route) {
       let routePath = routeToFsPath(routeHandler.route);
       if (nitro.options.builder === "rollup") {
@@ -141,15 +139,51 @@ export function getChunkName(chunk: { name: string; moduleIds: string[] }, nitro
       return `_routes/${routePath}.mjs`;
     }
 
-    const taskHandler = Object.entries(nitro.options.tasks).find(
-      ([_, task]) => task.handler === mainId
-    );
-    if (taskHandler) {
+    if (getTaskHandlers(nitro).has(mainId)) {
       return `_tasks/[name].mjs`;
     }
   }
 
   return `_chunks/[name].mjs`;
+}
+
+const routeHandlerCache = new WeakMap<
+  Nitro["routing"]["routes"]["routes"],
+  Map<string, NitroEventHandler>
+>();
+const taskHandlerCache = new WeakMap<Nitro["options"]["tasks"], Set<string>>();
+
+function getRouteHandlers(nitro: Nitro): Map<string, NitroEventHandler> {
+  const routes = nitro.routing.routes.routes;
+  let map = routeHandlerCache.get(routes);
+  if (!map) {
+    map = new Map();
+    for (const entry of routes) {
+      const handlers = Array.isArray(entry.data) ? entry.data : [entry.data];
+      for (const handler of handlers) {
+        if (handler.handler && !map.has(handler.handler)) {
+          map.set(handler.handler, handler);
+        }
+      }
+    }
+    routeHandlerCache.set(routes, map);
+  }
+  return map;
+}
+
+function getTaskHandlers(nitro: Nitro): Set<string> {
+  const tasks = nitro.options.tasks;
+  let set = taskHandlerCache.get(tasks);
+  if (!set) {
+    set = new Set();
+    for (const task of Object.values(tasks)) {
+      if (task.handler) {
+        set.add(task.handler);
+      }
+    }
+    taskHandlerCache.set(tasks, set);
+  }
+  return set;
 }
 
 function joinPkgNames(moduleIds: string[]): string {

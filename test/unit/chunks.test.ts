@@ -420,4 +420,48 @@ describe("getChunkName", () => {
       "_tasks/[name].mjs"
     );
   });
+
+  it("preserves first-match route semantics and refreshes cache when routes or tasks change", () => {
+    const n = createNitro({
+      options: {
+        buildDir: "/build",
+        tasks: { "db:seed": { handler: "/src/tasks/seed.ts" } },
+      },
+      routing: {
+        routes: {
+          routes: [
+            {
+              data: [
+                { route: "/api/first", handler: "/src/routes/shared.ts" },
+                { route: "/api/second", handler: "/src/routes/shared.ts" },
+              ],
+            },
+            {
+              data: { route: "/api/single", handler: "/src/routes/single.ts" },
+            },
+          ],
+        },
+      },
+    } as any);
+
+    expect(getChunkName(createChunk("shared", ["/src/routes/shared.ts"]), n)).toBe(
+      "_routes/api/first.mjs"
+    );
+    expect(getChunkName(createChunk("single", ["/src/routes/single.ts"]), n)).toBe(
+      "_routes/api/single.mjs"
+    );
+    expect(getChunkName(createChunk("task", ["/src/tasks/seed.ts"]), n)).toBe("_tasks/[name].mjs");
+
+    // Replacing routes/tasks references invalidates the WeakMap caches
+    (n.routing.routes as any).routes = [
+      { data: [{ route: "/api/updated", handler: "/src/routes/shared.ts" }] },
+    ];
+    n.options.tasks = { "db:clean": { handler: "/src/tasks/clean.ts" } };
+
+    expect(getChunkName(createChunk("shared", ["/src/routes/shared.ts"]), n)).toBe(
+      "_routes/api/updated.mjs"
+    );
+    expect(getChunkName(createChunk("task", ["/src/tasks/seed.ts"]), n)).toBe("_chunks/[name].mjs");
+    expect(getChunkName(createChunk("task", ["/src/tasks/clean.ts"]), n)).toBe("_tasks/[name].mjs");
+  });
 });

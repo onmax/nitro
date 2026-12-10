@@ -1,3 +1,4 @@
+import { promises as fsp } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { stripVTControlCharacters } from "node:util";
@@ -44,11 +45,36 @@ describe("generateFSTree", () => {
     await mkdir(join(dir, "node_modules/dep"), { recursive: true });
     await writeFile(join(dir, "node_modules/dep/index.js"), "b".repeat(3000));
 
-    const text = await tree();
+    const readFileSpy = vi.spyOn(fsp, "readFile");
+    try {
+      const text = await tree();
 
-    expect(gzipSize).not.toHaveBeenCalled();
-    expect(text).not.toContain("node_modules/dep");
-    expect(text).toContain("index.mjs (1 kB)\n");
-    expect(text).toContain("Σ Total size: 4 kB\n");
+      expect(gzipSize).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+      expect(text).not.toContain("node_modules/dep");
+      expect(text).toContain("index.mjs (1 kB)\n");
+      expect(text).toContain("Σ Total size: 4 kB\n");
+    } finally {
+      readFileSpy.mockRestore();
+    }
+  });
+
+  it("uses stat instead of readFile when compressedSizes is false", async () => {
+    await writeFile(join(dir, "extra.mjs"), "x".repeat(2500));
+
+    const readFileSpy = vi.spyOn(fsp, "readFile");
+    try {
+      const text = stripVTControlCharacters(
+        (await generateFSTree(dir, { compressedSizes: false })) || ""
+      );
+
+      expect(readFileSpy).not.toHaveBeenCalled();
+      expect(gzipSize).not.toHaveBeenCalled();
+      expect(text).toContain("extra.mjs (2.5 kB)\n");
+      expect(text).toContain("index.mjs (1 kB)\n");
+      expect(text).toContain("Σ Total size: 3.5 kB\n");
+    } finally {
+      readFileSpy.mockRestore();
+    }
   });
 });
